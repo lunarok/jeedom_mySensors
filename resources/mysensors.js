@@ -1,11 +1,13 @@
 var net = require('net');
-var fs = require('fs');
 var request = require('request');
 
 var urlJeedom = '';
 var gwAddress = '';
+var gateway = '';
 var type = '';
-var appendedString="";
+var log = '';
+var localTime = false;		// heure envoyée aux noeuds : locale ou UTC
+var multiGateway = false;	// mode serveur : distinguer les passerelles par leur adresse IP
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 
@@ -16,6 +18,8 @@ process.argv.forEach(function(val, index, array) {
 		case 4 : gwAddress = val; break;
 		case 5 : type = val; break;
 		case 6 : log = val; break;
+		case 7 : localTime = (val == 'local'); break;
+		case 8 : multiGateway = (val == 'multi'); break;
 	}
 });
 
@@ -85,7 +89,7 @@ function encode(destination, sensor, command, acknowledge, type, payload) {
 }
 
 function connectJeedom(messagetype, sender, sensor, type, payload) {
-	jeeApi = urlJeedom + "&messagetype="+messagetype.toString()+"&sender="+sender.toString()+"&sensor=" + sensor.toString() +"&type=" + type.toString() + "&payload="+payload;
+	jeeApi = urlJeedom + "&messagetype="+messagetype.toString()+"&sender="+sender.toString()+"&sensor=" + sensor.toString() +"&type=" + type.toString() + "&payload="+encodeURIComponent(payload);
 	logDebug(jeeApi.replace(/apikey=[^&]*/, 'apikey=***'));
 	request(jeeApi, function (error, response, body) {
 		if (!error && response.statusCode == 200) {
@@ -97,7 +101,8 @@ function connectJeedom(messagetype, sender, sensor, type, payload) {
 }
 
 function sendTime(destination, sensor, gw) {
-	var payload = new Date().getTime()/1000;
+	var now = new Date();
+	var payload = Math.floor(now.getTime() / 1000) - (localTime ? now.getTimezoneOffset() * 60 : 0);
 	var td = encode(destination, sensor, C_INTERNAL, "0", I_TIME, payload);
 	logInfo('-> ' + td.toString());
 	gw.write(td);
@@ -109,28 +114,12 @@ function sendConfig(destination, gw) {
 	gw.write(td);
 }
 
-function appendData(str, gw) {
-    pos=0;
-    while (str.charAt(pos) != '\n' && pos < str.length) {
-        appendedString=appendedString+str.charAt(pos);
-        pos++;
-    }
-    if (str.charAt(pos) == '\n') {
-		const s = appendedString.trim();
-		logInfo('<- ' + s);
-        rfReceived(s, gw);
-        appendedString="";
-    }
-    if (pos < str.length) {
-        appendData(str.substr(pos+1,str.length-pos-1), gw);
-    }
-}
-
-function rfReceived(data,gw) {
+function rfReceived(data, gw, prefix) {
 	if ((data != null) && (data != "")) {
 		// decoding message
 		var datas = data.toString().split(";");
 		var sender = +datas[0];
+		var node = (prefix || '') + sender; // identifiant pour Jeedom
 		var sensor = +datas[1];
 		var command = +datas[2];
 		var ack = +datas[3];
@@ -154,28 +143,28 @@ function rfReceived(data,gw) {
 					//	saveProtocol(sender, payload); //arduino ou arduino relay
 					;
 				else
-					connectJeedom('saveSensor', sender, sensor, type, payload);
-				//connectJeedom('saveLibVersion', sender, sensor, type, payload);
+					connectJeedom('saveSensor', node, sensor, type, payload);
+				//connectJeedom('saveLibVersion', node, sensor, type, payload);
 				break;
 			case C_SET:
-				connectJeedom('saveValue', sender, sensor, type, payload);
+				connectJeedom('saveValue', node, sensor, type, payload);
 				break;
 			case C_REQ:
-				connectJeedom('getValue', sender, sensor, type, payload);
+				connectJeedom('getValue', node, sensor, type, payload);
 				break;
 			case C_INTERNAL:
 				switch (type) {
 					case I_BATTERY_LEVEL:
-						connectJeedom('saveBatteryLevel', sender, sensor, type, payload);
+						connectJeedom('saveBatteryLevel', node, sensor, type, payload);
 						break;
 					case I_TIME:
 						sendTime(sender, sensor, gw);
 						break;
 					case I_VERSION:
-						connectJeedom('saveLibVersion', sender, sensor, type, payload);
+						connectJeedom('saveLibVersion', node, sensor, type, payload);
 						break;
 					case I_ID_REQUEST:
-						connectJeedom('getNextSensorId', sender, sensor, type, payload);
+						connectJeedom('getNextSensorId', node, sensor, type, payload);
 						break;
 					case I_ID_RESPONSE:
 						break;
@@ -193,10 +182,10 @@ function rfReceived(data,gw) {
 					case I_CHILDREN:
 						break;
 					case I_SKETCH_NAME:
-						connectJeedom('saveSketchName', sender, sensor, type, payload);
+						connectJeedom('saveSketchName', node, sensor, type, payload);
 						break;
 					case I_SKETCH_VERSION:
-						connectJeedom('saveSketchVersion', sender, sensor, type, payload);
+						connectJeedom('saveSketchVersion', node, sensor, type, payload);
 						break;
 					case I_REBOOT:
 						break;
@@ -222,117 +211,175 @@ function rfReceived(data,gw) {
 	}
 }
 
-logInfo("Jeedom url : " + urlJeedom + ", gwAddress : " + gwAddress);
+logInfo("Jeedom url : " + urlJeedom.replace(/apikey=[^&]*/, 'apikey=***') + ", gwAddress : " + gwAddress);
 
-var relaunchGw = false,
-    attempsGw = 0;
-function launchGateway() {
-  var gw;
-  //pour la connexion avec Jeedom => Node
-  var pathsocket = '/tmp/mysensor.sock';
-  fs.unlink(pathsocket, function () {
-  	var server = net.createServer(function(c) {
-		logDebug("Server connected");
+const API_PORT = 8019;
+const RECONNECT_MIN = 5000;
+const RECONNECT_MAX = 60000;
+var reconnectDelay = RECONNECT_MIN;
+var currentGw = null;	// passerelle connectée
+var clients = {};		// mode serveur avec plusieurs passerelles : adresse IP => connexion
+
+// Ordres de Jeedom => passerelle. Ouvert une seule fois, même si la passerelle se reconnecte
+function launchApiServer() {
+	var server = net.createServer(function(c) {
 		c.on('error', function(e) {
-			logError("Server disconnected");
-		});
-		c.on('close', function() {
-			logDebug("Connexion closed");
+			logError("Server disconnected " + e);
 		});
 		c.on('data', function(data) {
 			logInfo("-> " + data);
-			gw.write(data.toString() + '\n');
+			var message = data.toString();
+			var gw = currentGw;
+			// « 192.168.1.5-0;1;1;... » : noeud 0 de la passerelle 192.168.1.5
+			var multi = message.match(/^([0-9a-fA-F.:]+)-(\d+;.*)$/s);
+			if (multi) {
+				gw = clients[multi[1]];
+				message = multi[2];
+			}
+			if (!gw || gw.destroyed) {
+				logError("Ordre non transmis, passerelle non connectée : " + data);
+				return;
+			}
+			gw.write(message + '\n');
 		});
 	});
-	server.listen(8019, function(e) {
-		logInfo("- Server bound on 8019");
+	server.on('error', function(e) {
+		logError("Port " + API_PORT + " indisponible : " + e);
+		process.exit(1);
 	});
-  });
-  logInfo("Connection type " + type);
-  if (type == 'serial') {
-	var SerialPort = require('serialport');
-	gw = new SerialPort(gwAddress);
-	//compatibilité avec la nouvelle verion de serialport
-	if ( gw.settings.baudRate ){
-			gw.settings.baudRate=115200;
-	}else{
-			gw.settings.baudrate=115200;
-	}
-  	gw.on('open', function() {
-  		logInfo("- Connected to serial gateway at " + gwAddress);
-  		connectJeedom('saveGateway', 0, 0, 0, 1);
-      	relaunchGw = true;
-      	attemptsGw = 0;
+	server.listen(API_PORT, function() {
+		logInfo("- Server bound on " + API_PORT);
 	});
-	addGatewayBehavior(gw);  
-
-  } else if (type=='networkServer') {
-    var tmp = gwAddress.split(':');
-  	var serverGw = net.createServer(function(c) {
-		logInfo("- Server connected");
-		connectJeedom('saveGateway', 0, 0, 0, 1);
-		relaunchGw = false;
-		attemptsGw = 0;
-		c.setEncoding('ascii');
-		addGatewayBehavior(c);
-		gw=c;
-	});
-	serverGw.listen(tmp[1], function(e) {
-		logInfo("- Server bound on "+tmp[1]);
-	});
-
-  } else {
-    var tmp = gwAddress.split(':');
-  	gw = require('net').Socket();
-  	gw.connect({port: tmp[1], host: tmp[0]});
-  	gw.setEncoding('ascii');
-  	gw.on('connect', function() {
-  		logInfo("- Connected to network gateway at " + gwAddress + ":" + type);
-  		connectJeedom('saveGateway', 0, 0, 0, 1);
-      	relaunchGw = true;
-      	attemptsGw = 0;
-  	});
-	addGatewayBehavior(gw);  
-  }
-
-  //common task
-  connectJeedom('saveGateway', 0, 0, 0, 0);
 }
 
-function addGatewayBehavior(gw) {
-	gw.on('data', function(rd) {
-		logDebug("received from Gateway: \"" + rd + "\"");
-		appendData(rd.toString(), gw);
-	  }).on('end', function() {
+function gatewayConnected(gw, label) {
+	logInfo("- Connected to gateway " + label);
+	currentGw = gw;
+	reconnectDelay = RECONNECT_MIN;
+	connectJeedom('saveGateway', 0, 0, 0, 1);
+}
+
+function gatewayLost(gw) {
+	if (currentGw === gw) {
+		currentGw = null;
 		logInfo("- Disconnected from gateway");
 		connectJeedom('saveGateway', 0, 0, 0, 0);
-	  }).on('error', function(err) {
-		if (attempsGw < 5 && relaunchGw) {
-			logWarning('Tentative de reconnexion de la gateway...');
-			setTimeout(function() {
-				destroyGw(type, gw);
-				attempsGw++;
-				launchGateway();
-				}, 5000);
-		} else if (attempsGw >= 5) {
-			logError('5 tentatives de connexion à la gateway ('+gwAddress+') ont échouées...');
-			destroyGw(type, gw);
+	}
+}
+
+// Passerelle série ou réseau : nouvel essai après 5 s, puis de plus en plus espacé jusqu'à 1 min
+function reconnectLater(gw) {
+	gatewayLost(gw);
+	logWarning('Nouvelle tentative de connexion à la gateway dans ' + reconnectDelay / 1000 + ' s');
+	setTimeout(launchGateway, reconnectDelay);
+	reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX);
+}
+
+function readGateway(gw, prefix) {
+	var buffer = '';
+	gw.on('data', function(rd) {
+		buffer += rd.toString();
+		var lines = buffer.split('\n');
+		buffer = lines.pop();
+		lines.forEach(function(line) {
+			line = line.trim();
+			logInfo('<- ' + (prefix || '') + line);
+			rfReceived(line, gw, prefix);
+		});
+	});
+}
+
+function launchSerial() {
+	const { SerialPort } = require('serialport');
+	var gw = new SerialPort({ path: gwAddress, baudRate: 115200, autoOpen: false });
+	readGateway(gw);
+	gw.on('error', function(err) {
+		logError('Gateway: ' + err);
+	});
+	gw.on('close', function() {
+		reconnectLater(gw);
+	});
+	gw.open(function(err) {
+		if (err) {
+			logError('Gateway: ' + err);
+			reconnectLater(gw);
 		} else {
-			logError('Gateway: ' + err.toString());
-			logError(err.stack);
+			gatewayConnected(gw, gwAddress);
 		}
 	});
 }
 
-function destroyGw(type, gw) {
-	if (type == 'serial') gw.close();
-	else gw.destroy();
+function launchClient() {
+	var address = gwAddress.split(':');
+	var gw = net.connect({ port: address[1], host: address[0] });
+	gw.setEncoding('ascii');
+	gw.setKeepAlive(true, 60000);
+	readGateway(gw);
+	gw.on('connect', function() {
+		gatewayConnected(gw, gwAddress);
+	});
+	gw.on('error', function(err) {
+		logError('Gateway: ' + err);
+	});
+	gw.on('close', function() {
+		reconnectLater(gw);
+	});
 }
 
-launchGateway();
+function launchServer() {
+	var port = gwAddress.split(':').pop();
+	var server = net.createServer(function(gw) {
+		var ip = gw.remoteAddress.replace(/^::ffff:/, '');
+		gw.setEncoding('ascii');
+		gw.setKeepAlive(true, 60000);
+		if (multiGateway && clients[ip]) {
+			clients[ip].destroy();
+		}
+		clients[ip] = gw;
+		readGateway(gw, multiGateway ? ip + '-' : '');
+		gatewayConnected(gw, ip);
+		gw.on('error', function(err) {
+			logError('Gateway ' + ip + ': ' + err);
+		});
+		gw.on('close', function() {
+			if (clients[ip] === gw) {
+				delete clients[ip];
+			}
+			if (multiGateway && currentGw === gw && Object.keys(clients).length > 0) {
+				logInfo('- Gateway ' + ip + ' disconnected');
+				currentGw = Object.values(clients)[0];
+			} else {
+				gatewayLost(gw);
+			}
+		});
+	});
+	server.on('error', function(e) {
+		logError("Port " + port + " indisponible : " + e);
+		process.exit(1);
+	});
+	server.listen(port, function() {
+		logInfo("- Server bound on " + port);
+	});
+}
+
+function launchGateway() {
+	if (type == 'serial') {
+		launchSerial();
+	} else {
+		launchClient();
+	}
+}
+
+launchApiServer();
+connectJeedom('saveGateway', 0, 0, 0, 0);
+if (type == 'networkServer') {
+	launchServer();
+} else {
+	launchGateway();
+}
 
 process.on('uncaughtException', function ( err ) {
   logError('An uncaughtException was found, the program will end');
   logError(err.stack);
-  //process.exit(1);
+  process.exit(1);
 });

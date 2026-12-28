@@ -38,7 +38,7 @@ switch ($messagetype) {
   case 'saveBatteryLevel' : mySensors::saveBatteryLevel($gateway, $nodeid, $value); break; // saveBatteryLevel($gateway, $nodeid, $value)
   case 'saveGateway' : mySensors::saveGateway($gateway, $value); break;//saveGateway($gateway, $value)
   case 'getValue' : mySensors::getValue($gateway,$nodeid,$sensor,$type); break;//getValue($gateway,$nodeid,$sensor,$type)
-  case 'getNextSensorId' : mySensors::getNextSensorId($gateway); break;//getNextSensorId($gateway)
+  case 'getNextSensorId' : mySensors::getNextSensorId($gateway, $nodeid); break;//getNextSensorId($gateway)
 }
 
 return true;

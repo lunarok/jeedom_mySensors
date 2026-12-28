@@ -68,6 +68,24 @@ if (!isConnect()) {
           <input class="configKey form-control" data-l1key="network" placeholder="192.168.1.1:5003"/>
         </div>
       </div>
+
+      <div id="multigate" class="form-group">
+        <label class="col-lg-4 control-label">{{Plusieurs passerelles}} :</label>
+        <div class="col-lg-4">
+          <input type="checkbox" class="configKey" data-l1key="multiGateway"/>
+          <span class="help-block">{{Distingue par leur adresse IP les passerelles qui se connectent à Jeedom (ESP32, ESP8266...). Il faut des adresses fixes. A l'activation, relancez une inclusion : de nouveaux équipements sont créés.}}</span>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="col-lg-4 control-label">{{Heure envoyée aux noeuds}} :</label>
+        <div class="col-lg-4">
+          <select class="configKey form-control" data-l1key="timeMode">
+            <option value="utc">{{UTC}}</option>
+            <option value="local">{{Heure locale}}</option>
+          </select>
+        </div>
+      </div>
     </fieldset>
   </div>
 </form>
@@ -75,6 +93,7 @@ if (!isConnect()) {
 
 $( "#select_port" ).change(function() {
   let mode = $("#select_port option:selected").val();
+  $("#multigate").hide();
   if ( mode == "network"){
     $("#netgate").show();
     $("#clientMode").show();
@@ -83,6 +102,7 @@ $( "#select_port" ).change(function() {
     $("#netgate").show();
     $("#clientMode").hide();
     $("#serverMode").show();
+    $("#multigate").show();
   } else {
     $("#netgate").hide();
   }
