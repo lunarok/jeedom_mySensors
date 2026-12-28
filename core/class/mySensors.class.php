@@ -228,6 +228,8 @@ class mySensors extends eqLogic {
     $sensor_path = realpath(dirname(__FILE__) . '/../../resources');
 
     $cmd = 'nice -n 19 nodejs ' . $sensor_path . '/mysensors.js ' . escapeshellarg($url) . ' ' . $gateway . ' ' . $log;
+    $cmd .= (config::byKey('timeMode', 'mySensors', 'utc') == 'local') ? ' local' : ' utc';
+    $cmd .= (config::byKey('multiGateway', 'mySensors', '0') == '1') ? ' multi' : ' single';
 
     log::add('mySensors', 'debug', 'Lancement démon mySensors : ' . $gateway);
 
@@ -337,7 +339,7 @@ class mySensors extends eqLogic {
     }
   }
 
-  public static function getNextSensorId($gateway) {
+  public static function getNextSensorId($gateway, $nodeid = '255') {
     if (config::byKey('include_mode','mySensors') == 1) {
       $id = 1;
       $limit = 254;
@@ -355,7 +357,7 @@ class mySensors extends eqLogic {
         }
       }
       //doit cibler seulement la bonne gateway avec sendToController
-      mySensors::sendCommand( $gateway, '255', '255', '3', '0', '4', $id );
+      mySensors::sendCommand( $gateway, $nodeid, '255', '3', '0', '4', $id );
     }
   }
 
