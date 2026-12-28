@@ -32,7 +32,8 @@
        $acknowledge = $params['acknowledge'];
        $type = $params['type'];
        $payload = $params['payload'];
-       mySensors::sendToController($destination, $sensor, $command, $acknowledge, $type, $payload);
+       $gateway = isset($params['gateway']) ? $params['gateway'] : 'master';
+       mySensors::sendCommand($gateway, $destination, $sensor, $command, $acknowledge, $type, $payload);
        $jsonrpc->makeSuccess('ok');
     }
 

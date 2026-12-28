@@ -86,12 +86,12 @@ function encode(destination, sensor, command, acknowledge, type, payload) {
 
 function connectJeedom(messagetype, sender, sensor, type, payload) {
 	jeeApi = urlJeedom + "&messagetype="+messagetype.toString()+"&sender="+sender.toString()+"&sensor=" + sensor.toString() +"&type=" + type.toString() + "&payload="+payload;
-	logDebug(jeeApi);
+	logDebug(jeeApi.replace(/apikey=[^&]*/, 'apikey=***'));
 	request(jeeApi, function (error, response, body) {
 		if (!error && response.statusCode == 200) {
 			logDebug("Return OK from Jeedom");
 		} else{
-			logError("connectJeedom jeeApi: \'" + jeeApi + "\', error: " + error + ", statusCode: " + response.statusCode);
+			logError("connectJeedom jeeApi: \'" + jeeApi.replace(/apikey=[^&]*/, 'apikey=***') + "\', error: " + error + ", statusCode: " + (response ? response.statusCode : "-"));
 		}
 	});
 }

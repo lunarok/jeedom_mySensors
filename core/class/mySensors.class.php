@@ -210,7 +210,7 @@ class mySensors extends eqLogic {
         log::add('mySensors','info','Lancement du démon mySensors : Gateway ' . $usbGateway);
 
         if ($usbGateway != "none") {
-          exec('sudo chmod -R 777 ' . $usbGateway);
+          exec('sudo chmod 777 ' . escapeshellarg($usbGateway));
         }
         $gateway = 'master ' . $usbGateway . ' serial';
 
@@ -227,9 +227,9 @@ class mySensors extends eqLogic {
     $log = log::convertLogLevel(log::getLogLevel('mySensors'));
     $sensor_path = realpath(dirname(__FILE__) . '/../../resources');
 
-    $cmd = 'nice -n 19 nodejs ' . $sensor_path . '/mysensors.js ' . $url . ' ' . $gateway . ' ' . $log;
+    $cmd = 'nice -n 19 nodejs ' . $sensor_path . '/mysensors.js ' . escapeshellarg($url) . ' ' . $gateway . ' ' . $log;
 
-    log::add('mySensors', 'debug', 'Lancement démon mySensors : ' . $cmd);
+    log::add('mySensors', 'debug', 'Lancement démon mySensors : ' . $gateway);
 
     $result = exec('nohup ' . $cmd . ' >> ' . log::getPathToLog('mySensors_node') . ' 2>&1 &');
     if (strpos(strtolower($result), 'error') !== false || strpos(strtolower($result), 'traceback') !== false) {
@@ -290,9 +290,9 @@ class mySensors extends eqLogic {
 
   public static function sendToController( $ip, $port, $msg ) {
     log::add('mySensors', 'info', $msg);
-    $fp = fsockopen($ip, $port, $errstr);
+    $fp = @fsockopen($ip, $port, $errno, $errstr, 5);
     if (!$fp) {
-      echo "ERROR: $errstr<br />\n";
+      log::add('mySensors', 'error', __('Démon injoignable sur ', __FILE__) . $ip . ':' . $port . ' (' . $errstr . ')');
     } else {
       fwrite($fp, $msg);
       fclose($fp);
@@ -333,9 +333,6 @@ class mySensors extends eqLogic {
       }else{
         //echo "Valeur KO";
         log::add('mySensors', 'error', 'getValue() cmdLogic is not defined: eqLogicId='.$elogic->getId().' cmdId='.$cmdId);
-      }
-      if (isset ($value)) {
-        $cmdlogic->event($value); // FIXME: $value is not defined
       }
     }
   }
@@ -416,7 +413,7 @@ class mySensors extends eqLogic {
         $mys->setConfiguration('gateway', $gateway);
         $mys->setConfiguration('SketchName',$value);
         $mys->setName($value.' - '.$nodeid);
-        $mys->setIsEnable(true);
+        $mys->setIsEnable(1);
         $mys->save();
         event::add('mySensors::includeDevice', $mys->getId());
       }

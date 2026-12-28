@@ -71,33 +71,6 @@ if (!isConnect()) {
     </fieldset>
   </div>
 </form>
-<?php
-if (config::byKey('jeeNetwork::mode') == 'master') {
-  foreach (jeeNetwork::byPlugin('mySensors') as $jeeNetwork) {
-    ?>
-    <form class="form-horizontal slaveConfig" data-slave_id="<?php echo $jeeNetwork->getId(); ?>">
-      <fieldset>
-        <div class="form-group">
-          <label class="col-lg-4 control-label">{{Gateway série esclave}} <?php echo $jeeNetwork->getName() ?></label>
-          <div class="col-lg-4">
-            <select class="slaveConfigKey form-control" data-l1key="nodeGateway">
-              <option value="none">{{Aucune}}</option>
-              <?php
-              foreach ($jeeNetwork->sendRawRequest('jeedom::getUsbMapping', array('gpio' => true)) as $name => $value) {
-                echo '<option value="' . $name . '">' . $name . ' (' . $value . ')</option>';
-              }
-              ?>
-            </select>
-          </div>
-        </div>
-
-      </fieldset>
-    </form>
-    <?php
-  }
-}
-?>
-
 <script>
 
 $( "#select_port" ).change(function() {
